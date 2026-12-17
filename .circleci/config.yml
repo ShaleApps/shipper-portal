@@ -51,8 +51,6 @@ workflows:
           name: deploy_dev
           environment: dev
           kube_cluster: vrt-agnus-d-gke-k8s-usc1
-          gcp_key_name: $GCLOUD_SERVICE_KEY
-          gcp_project_name: agnus-project-546094
           k8s_zone_name: us-central1
           requires:
             - docker_push_dev
@@ -60,8 +58,6 @@ workflows:
           name: deploy_prod
           environment: prod
           kube_cluster: vrt-agnus-p-gke-k8s-usc1
-          gcp_key_name: $GCLOUD_SERVICE_KEY
-          gcp_project_name: agnus-project-546094
           k8s_zone_name: us-central1
           requires:
             - docker_push_prod
@@ -96,10 +92,6 @@ jobs:
         type: string
       kube_cluster:
         type: string
-      gcp_key_name:
-        type: string
-      gcp_project_name:
-        type: string
       k8s_zone_name:
         type: string
     executor:
@@ -111,8 +103,6 @@ jobs:
           cluster: << parameters.kube_cluster >>
           deployment_name: {{SERVICE_NAME}}
           app_name: {{SERVICE_NAME}}
-          gcp_key_name: << parameters.gcp_key_name >>
-          gcp_project_name: << parameters.gcp_project_name >>
           k8s_zone_name: << parameters.k8s_zone_name >>
 
   notify:
@@ -141,6 +131,21 @@ jobs:
           event: always
 
 commands:
+  gcp-auth-wif:
+    description: 'Authenticate to GCP via CircleCI OIDC / Workload Identity Federation'
+    steps:
+      - run:
+          name: GCP auth via OIDC / WIF
+          command: |
+            echo "$CIRCLE_OIDC_TOKEN_V2" > /tmp/oidc.token
+            gcloud iam workload-identity-pools create-cred-config \
+              "projects/595841647644/locations/global/workloadIdentityPools/circleci-pool/providers/circleci-provider" \
+              --service-account="circleci-sa@agnus-project-546094.iam.gserviceaccount.com" \
+              --output-file=/tmp/gcp-wif.json \
+              --credential-source-file=/tmp/oidc.token \
+              --credential-source-type=text
+            gcloud auth login --cred-file=/tmp/gcp-wif.json --quiet
+            gcloud config set project agnus-project-546094
   deploy_k8s:
     description: "Deploys Docker image to the specified Kubernetes cluster"
     parameters:
@@ -152,16 +157,11 @@ commands:
         type: string
       app_name:
         type: string
-      gcp_key_name:
-        type: string
-      gcp_project_name:
-        type: string
       k8s_zone_name:
         type: string
     steps:
       - checkout
-      - run: gcloud auth activate-service-account --key-file=<(echo "$GCLOUD_SERVICE_KEY")
-      - run: gcloud --quiet config set project << parameters.gcp_project_name >>
+      - gcp-auth-wif
       - run: gcloud --quiet config set compute/zone << parameters.k8s_zone_name >>
       - run: gcloud --quiet container clusters get-credentials << parameters.cluster >>
       - run: kubectl apply -n agnus -f k8s/<< parameters.environment >>/deployment.yaml
